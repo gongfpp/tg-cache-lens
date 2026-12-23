@@ -9,6 +9,17 @@ from test_desktop_crypto import make_key_file
 from test_desktop_store import write_container
 
 
+def close_window(window):
+    """等 Qt 工作线程结束后再关闭测试窗口。"""
+    from PySide6.QtWidgets import QApplication
+    from test_gui import wait_for
+
+    wait_for(lambda: not any(job.isRunning() for job in window.jobs))
+    window.close()
+    wait_for(lambda: not window.isVisible())
+    QApplication.processEvents()
+
+
 def make_desktop(cache, tmp_path, password=''):
     root = tmp_path/'portable'/'tdata'
     database = root/'user_data'/'media_cache'
@@ -74,7 +85,7 @@ def test_gui_exports_contiguous_cached_video_without_analysis(cache, tmp_path):
         assert not errors and len(paths) == 1 and 'cached-unknown' in paths[0].name
         assert core.inspect(paths[0], deep=True).duration > 0
     finally:
-        window.close()
+        close_window(window)
         app.processEvents()
 
 
@@ -161,7 +172,7 @@ def test_gui_scans_and_recovers_synthetic_desktop(cache, tmp_path, monkeypatch):
         paths, errors = window.last_results
         assert not paths and errors
     finally:
-        window.close()
+        close_window(window)
 
 
 def test_gui_opens_new_argon2_password_format(cache, tmp_path, monkeypatch):
@@ -180,7 +191,7 @@ def test_gui_opens_new_argon2_password_format(cache, tmp_path, monkeypatch):
         wait_for(lambda: not window.busy and len(window.rows) == 1)
         assert window.rows[0].status == 'unknown'
     finally:
-        window.close()
+        close_window(window)
 
 
 def test_gui_rescan_releases_old_snapshots_and_keeps_current_on_failure(cache, tmp_path, monkeypatch):
@@ -208,7 +219,38 @@ def test_gui_rescan_releases_old_snapshots_and_keeps_current_on_failure(cache, t
         assert current.exists()
         wait_for(lambda: len(list(Path(window.temp.name).glob('desktop-*'))) == 1)
     finally:
-        window.close()
+        close_window(window)
+
+
+def test_fast_scan_failure_cleans_owner_even_if_worker_finishes_before_task_returns(cache, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from tg_cache_lens import desktop_scan
+    from tg_cache_lens.gui import Job, Window
+    from test_gui import wait_for
+
+    app = QApplication.instance() or QApplication([])
+    root, _ = make_desktop(cache, tmp_path)
+    window = Window(root.parent, tmp_path/'exports')
+    window.thumbnails_button.setChecked(False)
+    window.show()
+
+    original_start = Job.start
+    def start_and_wait_for_worker(self):
+        original_start(self)
+        # 复现原始竞态：worker 在 scan() 完成 startup 接线之前就结束。
+        assert self.wait(5000)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError('synthetic fast scan failure')
+
+    try:
+        monkeypatch.setattr(Job, 'start', start_and_wait_for_worker)
+        monkeypatch.setattr(desktop_scan, 'scan', fail)
+        window.scan()
+        wait_for(lambda: not window.busy and 'synthetic fast scan failure' in window.status.text())
+        assert not list(Path(window.temp.name).glob('desktop-*'))
+    finally:
+        close_window(window)
 
 
 @pytest.mark.parametrize('missing', ['ffmpeg', 'ffprobe'])
@@ -237,7 +279,7 @@ def test_desktop_missing_media_tool_is_reported_and_keeps_previous_results(cache
         assert main(['--cache', str(root), '--scan']) == 1
         assert f'找不到 {missing}' in capsys.readouterr().err
     finally:
-        window.close()
+        close_window(window)
         app.processEvents()
 
 
@@ -296,7 +338,7 @@ def test_gui_selects_custom_profile_when_multiple_keys_exist(cache, tmp_path, mo
         wait_for(lambda: not window.busy and len(window.rows) == 1)
         assert window.rows[0].desktop_source.database.parent.name == 'user_alpha'
     finally:
-        window.close()
+        close_window(window)
 
 
 def test_cli_scans_synthetic_desktop_with_password(cache, tmp_path, monkeypatch, capsys):
@@ -438,7 +480,7 @@ def test_gui_chinese_portable_and_output_paths(cache, tmp_path):
         assert len(outputs) == 2 and outputs[0].read_bytes() == outputs[1].read_bytes()
         assert snapshot() == before
     finally:
-        window.close()
+        close_window(window)
         app.processEvents()
     assert not temporary.exists()
 
@@ -483,7 +525,7 @@ def test_gui_shows_account_error_without_hiding_other_results(cache, tmp_path, m
         click(window.errors_button)
         assert messages and 'user_data#2/media_cache' in messages[0]
     finally:
-        window.close()
+        close_window(window)
         app.processEvents()
 
 
@@ -511,7 +553,7 @@ def test_desktop_search_and_details_use_source_not_snapshot(cache, tmp_path, mon
         assert 'user_data#2' in details and '修改时间' not in details and '创建时间' not in details
         assert str(visible[0].data(256).path) not in details
     finally:
-        window.close()
+        close_window(window)
         app.processEvents()
     answers = iter(['/user_data#2', 'q'])
     monkeypatch.setattr('builtins.input', lambda _: next(answers))
@@ -626,7 +668,7 @@ def test_gui_shows_scan_results_before_completion_and_keeps_selection(cache, tmp
         assert window.list.count() == 1 and window.rows[0] is row and window.current is row
     finally:
         release.set()
-        window.close()
+        close_window(window)
         app.processEvents()
 
 
@@ -770,7 +812,7 @@ def test_gui_loads_lazy_video_when_opened(cache, tmp_path, monkeypatch):
         wait_for(lambda: not window.busy and window.last_results is not None)
         assert len(window.last_results[0]) == 1 and not window.last_results[1]
     finally:
-        window.close(); app.processEvents()
+        close_window(window)
 
 
 def test_export_prepares_lazy_desktop_video_and_rechecks_source(cache, tmp_path, monkeypatch):
@@ -811,7 +853,7 @@ def test_size_filter_loads_lazy_video_before_applying_range(cache, tmp_path, mon
         assert window.rows[0].cached_size == len(video)
         assert window.list.item(0).isHidden() == (len(video) < .01 * 1024**2)
     finally:
-        window.close(); app.processEvents()
+        close_window(window)
 
 
 def test_lazy_load_refreshes_index_after_other_cache_activity(cache, tmp_path, monkeypatch):

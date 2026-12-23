@@ -1119,7 +1119,7 @@ class Window(QMainWindow):
             self.stop_button.setEnabled(False)
             self.status.setText('正在停止分析…')
 
-    def task(self, operation, done, analysis=False, on_clip=None, on_failure=None, on_row=None):
+    def task(self, operation, done, analysis=False, on_clip=None, on_failure=None, on_row=None, on_finished=None):
         if self.busy: return
         self.analysis_job = analysis; self.stopping_analysis = False; self.busy = True; self.update_actions(); self.progress.show()
         self.progress.setRange(0,0)
@@ -1131,6 +1131,9 @@ class Window(QMainWindow):
         if on_failure is not None: job.failed.connect(on_failure)
         job.progress.connect(self.on_progress)
         job.result.connect(done); job.failed.connect(self.show_error)
+        # 清理必须在启动前接线：短任务可能在 start() 返回前就发出 finished，
+        # 启动后再 connect 会永久漏掉这次通知（临时目录要等窗口关闭才释放）。
+        if on_finished is not None: job.finished.connect(on_finished)
         job.finished.connect(self.task_finished); job.start()
 
     def task_finished(self):
@@ -1272,12 +1275,12 @@ class Window(QMainWindow):
                 self.last_results = ([], warnings)
                 self.errors_button.setVisible(True)
                 self.status.setText(f'找到 {len(rows)} 项 · {len(warnings)} 项读取失败')
-        self.task(operation, done, analysis=True, on_row=row_ready if desktop_root else None)
-        job = self.active_job
         def discard_unused():
             if not activated and owner:
                 owner.cleanup()
-        job.finished.connect(discard_unused)
+        self.task(operation, done, analysis=True, on_row=row_ready if desktop_root else None,
+                  on_finished=discard_unused)
+        job = self.active_job
         QTimer.singleShot(10000, lambda: self.directory_wait(job))
 
     def append_scan_row(self, row):
